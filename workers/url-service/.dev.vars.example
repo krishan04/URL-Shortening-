@@ -1,0 +1,4 @@
+INTERNAL_GATEWAY_SECRET=replace-with-internal-gateway-secret
+UPSTASH_REDIS_REST_URL=
+UPSTASH_REDIS_REST_TOKEN=
+SHORT_URL_BASE=http://localhost:5173

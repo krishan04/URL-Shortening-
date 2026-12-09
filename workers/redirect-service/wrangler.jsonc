@@ -1,0 +1,21 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "url-shortener-redirect-service",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "url-shortener-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../../database/d1/migrations",
+    },
+  ],
+  "services": [
+    {
+      "binding": "ANALYTICS_SERVICE",
+      "service": "url-shortener-analytics-service",
+    },
+  ],
+}
