@@ -1,0 +1,41 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model HealthCheck {
+  id        Int      @id @default(autoincrement())
+  createdAt DateTime @default(now())
+}
+
+enum ShortUrlStatus {
+  ACTIVE
+  DISABLED
+}
+
+model ShortUrl {
+  id           BigInt         @id @default(autoincrement())
+  shortCode    String
+  originalUrl  String
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  expiresAt    DateTime?
+  status       ShortUrlStatus @default(ACTIVE)
+  deletedAt    DateTime?
+  clickEvents  ClickEvent[]
+
+  @@unique([shortCode])
+}
+
+model ClickEvent {
+  id         BigInt   @id @default(autoincrement())
+  shortUrlId BigInt
+  clickedAt  DateTime @default(now())
+  shortUrl   ShortUrl @relation(fields: [shortUrlId], references: [id], onDelete: Cascade)
+
+  @@index([shortUrlId])
+}

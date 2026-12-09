@@ -9,6 +9,41 @@ const envSchema = z.object({
   FRONTEND_ORIGIN: z.string().url(),
 
   DATABASE_URL: z.string().min(1),
+
+  /**
+   * Base URL used to build canonical short URLs in responses. It is validated
+   * to be an http(s) URL with no trailing slash and is never derived from the
+   * request's Host header. In production this must be set explicitly; the
+   * localhost default is only a development convenience.
+   */
+  SHORT_URL_BASE: z
+    .string()
+    .url()
+    .default("http://localhost:3000")
+    .refine(
+      (value) => {
+        try {
+          const url = new URL(value);
+          return url.protocol === "http:" || url.protocol === "https:";
+        } catch {
+          return false;
+        }
+      },
+      { message: "SHORT_URL_BASE must be an http or https URL" }
+    )
+    .refine((value) => !value.endsWith("/"), {
+      message: "SHORT_URL_BASE must not have a trailing slash",
+    })
+    .refine(
+      (value) => {
+        if (process.env.NODE_ENV !== "production") {
+          return true;
+        }
+        const url = new URL(value);
+        return url.hostname !== "localhost" && url.hostname !== "127.0.0.1";
+      },
+      { message: "SHORT_URL_BASE must be set explicitly in production" }
+    ),
 });
 
 export type AppEnvironment = z.infer<typeof envSchema>;
