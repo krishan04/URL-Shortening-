@@ -11,6 +11,7 @@ export default tseslint.config(
       "**/dist/**",
       "**/node_modules/**",
       "**/coverage/**",
+      "**/.wrangler/**",
       "**/*.tsbuildinfo",
       "playwright-report/**",
       "test-results/**",

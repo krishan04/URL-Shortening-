@@ -5,19 +5,36 @@
   "description": "URL Shortener monorepo",
   "workspaces": [
     "frontend",
-    "backend"
+    "backend",
+    "packages/*",
+    "workers/*"
   ],
   "scripts": {
     "dev": "concurrently -k -n frontend,backend -c blue,green \"npm run dev:frontend\" \"npm run dev:backend\"",
     "dev:frontend": "npm run dev -w frontend",
     "dev:backend": "npm run dev -w @url-shortener/backend",
-    "build": "npm run build -w frontend && npm run build -w @url-shortener/backend",
+    "dev:id-generator": "npm run dev -w @url-shortener/id-generator",
+    "dev:url-service": "npm run dev -w @url-shortener/url-service",
+    "dev:redirect-service": "npm run dev -w @url-shortener/redirect-service",
+    "dev:analytics-service": "npm run dev -w @url-shortener/analytics-service",
+    "dev:auth-service": "npm run dev -w @url-shortener/auth-service",
+    "dev:edge-router": "npm run dev -w @url-shortener/edge-router",
+    "dev:workers": "wrangler dev --persist-to database/d1/.wrangler/state -c workers/auth-service/wrangler.jsonc -c workers/edge-router/wrangler.jsonc -c workers/id-generator/wrangler.jsonc -c workers/url-service/wrangler.jsonc -c workers/analytics-service/wrangler.jsonc -c workers/redirect-service/wrangler.jsonc",
+    "build": "npm run build -w @url-shortener/shared && npm run build -w frontend && npm run build -w @url-shortener/backend",
     "test": "npm run test --workspaces --if-present",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "npm run typecheck -w @url-shortener/backend && npm run typecheck -w frontend",
-    "clean": "rimraf frontend/dist backend/dist"
+    "typecheck": "npm run typecheck -w @url-shortener/shared && npm run typecheck -w @url-shortener/id-generator && npm run typecheck -w @url-shortener/auth-service && npm run typecheck -w @url-shortener/url-service && npm run typecheck -w @url-shortener/redirect-service && npm run typecheck -w @url-shortener/analytics-service && npm run typecheck -w @url-shortener/edge-router && npm run typecheck -w @url-shortener/backend && npm run typecheck -w frontend",
+    "clean": "rimraf frontend/dist backend/dist packages/shared/dist",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
+    "d1:migrate:local": "wrangler d1 migrations apply url-shortener-db --local -c database/d1/wrangler.jsonc",
+    "prisma:generate": "npm run prisma:generate -w @url-shortener/backend",
+    "prisma:migrate:dev": "npm run prisma:migrate:dev -w @url-shortener/backend",
+    "prisma:migrate:deploy": "npm run prisma:migrate:deploy -w @url-shortener/backend"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
