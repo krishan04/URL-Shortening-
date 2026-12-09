@@ -1,0 +1,24 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "url-shortener-auth-service",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "url-shortener-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "../../database/d1/migrations",
+    },
+  ],
+  "services": [
+    {
+      "binding": "EDGE_ROUTER",
+      "service": "url-shortener-edge-router",
+    },
+  ],
+  "vars": {
+    "FRONTEND_ORIGIN": "http://localhost:5173",
+    "AUTH_BASE_URL": "http://localhost:8787",
+  },
+}

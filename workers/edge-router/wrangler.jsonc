@@ -1,0 +1,21 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "url-shortener-edge-router",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "services": [
+    {
+      "binding": "URL_SERVICE",
+      "service": "url-shortener-url-service",
+    },
+    {
+      "binding": "ANALYTICS_SERVICE",
+      "service": "url-shortener-analytics-service",
+    },
+    {
+      "binding": "REDIRECT_SERVICE",
+      "service": "url-shortener-redirect-service",
+    },
+  ],
+}
