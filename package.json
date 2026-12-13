@@ -31,7 +31,8 @@
     "docker:down": "docker compose down",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
-    "d1:migrate:local": "wrangler d1 migrations apply url-shortener-db --local -c database/d1/wrangler.jsonc",
+    "d1:migrate:local": "wrangler d1 migrations apply url-shortener --local -c database/d1/wrangler.jsonc",
+    "d1:migrate:remote": "wrangler d1 migrations apply url-shortener --remote -c database/d1/wrangler.jsonc",
     "prisma:generate": "npm run prisma:generate -w @url-shortener/backend",
     "prisma:migrate:dev": "npm run prisma:migrate:dev -w @url-shortener/backend",
     "prisma:migrate:deploy": "npm run prisma:migrate:deploy -w @url-shortener/backend"

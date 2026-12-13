@@ -56,7 +56,7 @@ flowchart LR
 - [x] 3.2 Define `ShortUrl` (`ACTIVE | DISABLED`, `expiresAt`, `deletedAt`) and `ClickEvent` models with Prisma migrations (`backend/prisma/schema.prisma`)
 - [x] 3.3 Implement PostgreSQL repository (`create`, `findByShortCode`, `findByShortCodeForManagement`, `disable`, `enable`, `softDelete`, `updateExpiration`, `recordClick` in `backend/src/features/short-urls/short-url.repository.ts`)
 - [x] 3.4 Create Cloudflare D1 SQLite migrations (`database/d1/migrations/0001_init.sql`) for `short_urls` (`owner_id`, partial lookup index where `deleted_at IS NULL`) and `click_events` (`ON DELETE RESTRICT`, `(short_url_id, clicked_at DESC)`)
-- [ ] 3.5 Configure D1 binding (`DB`) in Wrangler and apply local + remote migrations (`wrangler d1 migrations apply`) _(local D1 config & `0001_init.sql` applied; `--remote` D1 provisioning pending Task 12.4)_
+- [x] 3.5 Configure D1 binding (`DB`) in Wrangler and apply local + remote migrations (`wrangler d1 migrations apply`) _(local & `--remote` D1 `url-shortener` migrated with `0001_init.sql` + `0002_auth.sql`)_
 - [x] 3.6 Implement Worker-compatible D1 repository module (`packages/shared/src/d1-repository.ts` using parameterized D1 prepared statements)
 
 ### Task 4: ID Generator Service (`workers/id-generator`)

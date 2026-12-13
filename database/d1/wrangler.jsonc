@@ -5,8 +5,8 @@
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "url-shortener-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_name": "url-shortener",
+      "database_id": "af4304a3-0723-48c1-b1dd-71da61b071fa",
       "migrations_dir": "migrations",
     },
   ],
