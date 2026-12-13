@@ -1,34 +1,40 @@
+import { StrictMode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent, cleanup } from "@testing-library/react";
 import App from "../App";
 import * as api from "../lib/api";
 
-vi.mock("../lib/api", () => ({
-  fetchHealth: vi.fn(),
-  getAuthProviders: vi.fn(),
-  registerUser: vi.fn(),
-  loginUser: vi.fn(),
-  refreshSession: vi.fn(),
-  logoutSession: vi.fn(),
-  exchangeGoogleCode: vi.fn(),
-  getGoogleStartUrl: vi.fn(() => "http://localhost:8787/api/v1/auth/google/start"),
-  listMyUrls: vi.fn(),
-  createUrl: vi.fn(),
-  checkShortCodeAvailability: vi.fn(),
-  getShortUrlBase: vi.fn(() => "http://localhost:5173"),
-  getUrlMetadata: vi.fn(),
-  disableUrl: vi.fn(),
-  enableUrl: vi.fn(),
-  updateExpiration: vi.fn(),
-  softDeleteUrl: vi.fn(),
-  getAnalytics: vi.fn(),
-}));
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return {
+    ApiRequestError: actual.ApiRequestError,
+    fetchHealth: vi.fn(),
+    getAuthProviders: vi.fn(),
+    registerUser: vi.fn(),
+    loginUser: vi.fn(),
+    refreshSession: vi.fn(),
+    logoutSession: vi.fn(),
+    exchangeGoogleCode: vi.fn(),
+    getGoogleStartUrl: vi.fn(() => "http://localhost:8787/api/v1/auth/google/start"),
+    listMyUrls: vi.fn(),
+    createUrl: vi.fn(),
+    checkShortCodeAvailability: vi.fn(),
+    getShortUrlBase: vi.fn(() => "http://localhost:5173"),
+    getUrlMetadata: vi.fn(),
+    disableUrl: vi.fn(),
+    enableUrl: vi.fn(),
+    updateExpiration: vi.fn(),
+    softDeleteUrl: vi.fn(),
+    getAnalytics: vi.fn(),
+  };
+});
 
 const fetchHealth = vi.mocked(api.fetchHealth);
 const getAuthProviders = vi.mocked(api.getAuthProviders);
 const loginUser = vi.mocked(api.loginUser);
 const refreshSession = vi.mocked(api.refreshSession);
 const logoutSession = vi.mocked(api.logoutSession);
+const exchangeGoogleCode = vi.mocked(api.exchangeGoogleCode);
 const listMyUrls = vi.mocked(api.listMyUrls);
 const createUrl = vi.mocked(api.createUrl);
 const checkShortCodeAvailability = vi.mocked(api.checkShortCodeAvailability);
@@ -348,6 +354,52 @@ describe("URL Shortener dashboard", () => {
         customCode: "launch-26",
       },
       "jwt-token-123"
+    );
+  });
+
+  it("exchanges oauth_code once under StrictMode and signs in immediately without manual refresh", async () => {
+    window.history.replaceState(null, "", "/?oauth_code=strictmode-code-1");
+    exchangeGoogleCode.mockResolvedValue({
+      user: {
+        id: "google-user-1",
+        username: null,
+        email: "krishan@example.com",
+        displayName: "Krishan",
+        avatarUrl: null,
+        providers: ["google"],
+      },
+      accessToken: "google-jwt-token",
+      expiresInSeconds: 900,
+    });
+    listMyUrls.mockResolvedValue({ items: [], nextCursor: null });
+
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>
+    );
+
+    await waitFor(() => expect(screen.getByText("Krishan")).toBeInTheDocument());
+    expect(exchangeGoogleCode).toHaveBeenCalledTimes(1);
+    expect(exchangeGoogleCode).toHaveBeenCalledWith("strictmode-code-1");
+    expect(window.location.search).toBe("");
+    expect(refreshSession).not.toHaveBeenCalled();
+  });
+
+  it("shows rate-limit warning when custom alias availability check returns 429", async () => {
+    checkShortCodeAvailability.mockRejectedValue(
+      new api.ApiRequestError(429, "TOO_MANY_REQUESTS", "Too many availability checks")
+    );
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByText(/healthy/i)).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText(/custom alias/i), {
+      target: { value: "burst-slug" },
+    });
+
+    await waitFor(() =>
+      expect(screen.getByText(/too many availability checks — wait a moment/i)).toBeInTheDocument()
     );
   });
 });

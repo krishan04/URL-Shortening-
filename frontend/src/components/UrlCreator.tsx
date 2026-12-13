@@ -8,6 +8,7 @@ import {
   Link2,
 } from "lucide-react";
 import {
+  ApiRequestError,
   checkShortCodeAvailability,
   createUrl,
   getShortUrlBase,
@@ -38,6 +39,18 @@ function toLocalDateTimeValue(hoursFromNow: number): string {
   return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`;
 }
 
+function isRateLimitedError(err: unknown): boolean {
+  if (typeof ApiRequestError === "function" && err instanceof ApiRequestError) {
+    return err.status === 429;
+  }
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "status" in err &&
+    (err as { status?: unknown }).status === 429
+  );
+}
+
 export function UrlCreator({
   token,
   recentLinks,
@@ -49,7 +62,7 @@ export function UrlCreator({
   const [customCode, setCustomCode] = useState("");
   const [availability, setAvailability] = useState<{
     code: string;
-    status: "checking" | "available" | "unavailable";
+    status: "checking" | "available" | "unavailable" | "rate_limited";
     reason?: string;
   } | null>(null);
   const [expiresAtLocal, setExpiresAtLocal] = useState("");
@@ -82,8 +95,16 @@ export function UrlCreator({
             ? { code: trimmed, status: "available" }
             : { code: trimmed, status: "unavailable", reason: res.reason ?? "Unavailable" }
         );
-      } catch {
+      } catch (err) {
         if (!controller.signal.aborted) {
+          if (isRateLimitedError(err)) {
+            setAvailability({
+              code: trimmed,
+              status: "rate_limited",
+              reason: "Too many availability checks — wait a moment",
+            });
+            return;
+          }
           setAvailability(null);
         }
       }
@@ -208,7 +229,9 @@ export function UrlCreator({
           error={
             matchingAvailability?.status === "unavailable"
               ? (matchingAvailability.reason ?? "Short code is already taken")
-              : null
+              : matchingAvailability?.status === "rate_limited"
+                ? (matchingAvailability.reason ?? "Too many availability checks — wait a moment")
+                : null
           }
         />
 

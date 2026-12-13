@@ -49,6 +49,31 @@ function formatClockTime(iso: string): string {
   });
 }
 
+const oauthExchangeCache = new Map<string, Promise<AuthSessionData>>();
+let inFlightRefreshPromise: Promise<AuthSessionData> | null = null;
+
+function exchangeGoogleCodeOnce(code: string): Promise<AuthSessionData> {
+  const existing = oauthExchangeCache.get(code);
+  if (existing) {
+    return existing;
+  }
+  const pending = exchangeGoogleCode(code).finally(() => {
+    oauthExchangeCache.delete(code);
+  });
+  oauthExchangeCache.set(code, pending);
+  return pending;
+}
+
+function refreshSessionOnce(): Promise<AuthSessionData> {
+  if (inFlightRefreshPromise) {
+    return inFlightRefreshPromise;
+  }
+  inFlightRefreshPromise = refreshSession().finally(() => {
+    inFlightRefreshPromise = null;
+  });
+  return inFlightRefreshPromise;
+}
+
 function App() {
   const [status, setStatus] = useState<Status>("loading");
   const [lastChecked, setLastChecked] = useState<string | null>(null);
@@ -129,7 +154,7 @@ function App() {
   useEffect(() => {
     let active = true;
 
-    async function initAuth() {
+    async function loadProviders() {
       try {
         const providers = await getAuthProviders();
         if (active && providers) {
@@ -138,40 +163,50 @@ function App() {
       } catch {
         // Auth service optional in unit tests or offline health-only mode
       }
+    }
 
+    async function initSession() {
       const params = new URLSearchParams(window.location.search);
       const oauthCode = params.get("oauth_code");
       const oauthError = params.get("oauth_error");
 
-      if (oauthError && active) {
+      if (oauthError) {
+        if (!active) {
+          return;
+        }
         setAuthError(`Google sign-in failed: ${oauthError}`);
         setAuthOpen(true);
         params.delete("oauth_error");
-        window.history.replaceState(null, "", window.location.pathname);
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+        window.history.replaceState(null, "", nextUrl);
         return;
       }
 
       if (oauthCode) {
-        params.delete("oauth_code");
-        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
-        window.history.replaceState(null, "", nextUrl);
         try {
-          const session = await exchangeGoogleCode(oauthCode);
-          if (active) {
-            applySession(session);
+          const session = await exchangeGoogleCodeOnce(oauthCode);
+          if (!active) {
+            return;
           }
-          return;
+          params.delete("oauth_code");
+          const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+          window.history.replaceState(null, "", nextUrl);
+          applySession(session);
         } catch (err) {
-          if (active) {
-            setAuthError(err instanceof Error ? err.message : "Google sign-in failed");
-            setAuthOpen(true);
+          if (!active) {
+            return;
           }
-          return;
+          params.delete("oauth_code");
+          const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+          window.history.replaceState(null, "", nextUrl);
+          setAuthError(err instanceof Error ? err.message : "Google sign-in failed");
+          setAuthOpen(true);
         }
+        return;
       }
 
       try {
-        const session = await refreshSession();
+        const session = await refreshSessionOnce();
         if (active && session?.accessToken) {
           applySession(session);
         }
@@ -180,7 +215,8 @@ function App() {
       }
     }
 
-    void initAuth();
+    void loadProviders();
+    void initSession();
     return () => {
       active = false;
     };
