@@ -2,14 +2,17 @@
  * Domain error with an explicit HTTP status and machine-readable code.
  */
 export class AppError extends Error {
+  public readonly headers?: Record<string, string>;
+
   constructor(
     public readonly code: string,
     message: string,
     public readonly status: number,
-    options?: { cause?: unknown }
+    options?: { cause?: unknown; headers?: Record<string, string> }
   ) {
     super(message, { cause: options?.cause });
     this.name = "AppError";
+    this.headers = options?.headers;
   }
 }
 
@@ -27,8 +30,11 @@ export const ForbiddenError = (message = "Forbidden"): AppError =>
 export const ConflictError = (message: string, code = "CONFLICT"): AppError =>
   new AppError(code, message, 409);
 
-export const TooManyRequestsError = (message = "Too many requests"): AppError =>
-  new AppError("TOO_MANY_REQUESTS", message, 429);
+export const TooManyRequestsError = (
+  message = "Too many requests",
+  headers?: Record<string, string>
+): AppError =>
+  new AppError("TOO_MANY_REQUESTS", message, 429, headers ? { headers } : undefined);
 
 export const ServiceUnavailableError = (message: string, code = "SERVICE_UNAVAILABLE"): AppError =>
   new AppError(code, message, 503);

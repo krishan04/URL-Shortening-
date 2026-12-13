@@ -4,6 +4,7 @@ export * from "./auth-repository.js";
 export * from "./base62.js";
 export * from "./d1-repository.js";
 export * from "./errors.js";
+export * from "./rate-limit.js";
 export * from "./redis-cache.js";
 export * from "./types.js";
 export * from "./validation.js";
