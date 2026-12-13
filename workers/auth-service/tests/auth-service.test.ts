@@ -3,6 +3,7 @@ import {
   ACTOR_ID_HEADER,
   GATEWAY_SECRET_HEADER,
   createInMemoryAuthCache,
+  createInMemoryRateLimiter,
   type CreatePasswordUserInput,
   type CreateRefreshTokenInput,
   type D1AuthRepository,
@@ -398,5 +399,191 @@ describe("auth-service Hono app", () => {
         },
       },
     });
+  });
+
+  it("rate limits /api/v1/urls/:shortCode/availability per IP with 429 + Retry-After before hitting downstream", async () => {
+    const downstreamFetch = vi.fn(async () =>
+      Response.json({ success: true, data: { shortCode: "launch-26", available: true } })
+    );
+    const rateLimiter = createInMemoryRateLimiter(() => fixedNow);
+
+    const gatewayApp = createAuthApp({
+      repository: repo,
+      cache,
+      rateLimiter,
+      googleOidc,
+      downstream: { fetch: downstreamFetch },
+      authSecret: secret,
+      internalGatewaySecret: "test-gw-secret",
+      authBaseUrl: "http://localhost:8787",
+      frontendOrigin: "http://localhost:5173",
+      now: () => fixedNow,
+    });
+
+    for (let i = 1; i <= 30; i += 1) {
+      const res = await gatewayApp.request(`/api/v1/urls/slug-${i}/availability`, {
+        headers: {
+          "CF-Connecting-IP": "203.0.113.10",
+          Origin: "http://localhost:5173",
+        },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("X-RateLimit-Limit")).toBe("30");
+      expect(res.headers.get("X-RateLimit-Remaining")).toBe(String(30 - i));
+    }
+    expect(downstreamFetch).toHaveBeenCalledTimes(30);
+
+    // 31st request from same IP is blocked before calling downstream
+    const blocked = await gatewayApp.request("/api/v1/urls/slug-31/availability", {
+      headers: {
+        "CF-Connecting-IP": "203.0.113.10",
+        Origin: "http://localhost:5173",
+      },
+    });
+    expect(blocked.status).toBe(429);
+    expect(downstreamFetch).toHaveBeenCalledTimes(30);
+    expect(blocked.headers.get("Retry-After")).toBe("60");
+    expect(blocked.headers.get("X-RateLimit-Remaining")).toBe("0");
+    expect(blocked.headers.get("Access-Control-Allow-Origin")).toBe("http://localhost:5173");
+    const blockedJson = (await blocked.json()) as { success: boolean; error: { code: string } };
+    expect(blockedJson.success).toBe(false);
+    expect(blockedJson.error.code).toBe("TOO_MANY_REQUESTS");
+
+    // Different IP is unaffected
+    const otherIp = await gatewayApp.request("/api/v1/urls/slug-other/availability", {
+      headers: { "CF-Connecting-IP": "203.0.113.99" },
+    });
+    expect(otherIp.status).toBe(200);
+    expect(downstreamFetch).toHaveBeenCalledTimes(31);
+
+    // Window reset restores allowance
+    fixedNow += 60_000;
+    const afterReset = await gatewayApp.request("/api/v1/urls/slug-reset/availability", {
+      headers: { "CF-Connecting-IP": "203.0.113.10" },
+    });
+    expect(afterReset.status).toBe(200);
+    expect(afterReset.headers.get("X-RateLimit-Remaining")).toBe("29");
+  });
+
+  it("rate limits authenticated URL creation & analytics per ownerId while keeping redirects unthrottled", async () => {
+    const downstreamFetch = vi.fn(async (req: Request) => {
+      const url = new URL(req.url);
+      if (url.pathname === "/fast") {
+        return new Response(null, { status: 302, headers: { Location: "https://example.com" } });
+      }
+      return Response.json({ success: true, data: {} });
+    });
+    const rateLimiter = createInMemoryRateLimiter(() => fixedNow);
+
+    const gatewayApp = createAuthApp({
+      repository: repo,
+      cache,
+      rateLimiter,
+      googleOidc,
+      downstream: { fetch: downstreamFetch },
+      authSecret: secret,
+      internalGatewaySecret: "test-gw-secret",
+      authBaseUrl: "http://localhost:8787",
+      frontendOrigin: "http://localhost:5173",
+      now: () => fixedNow,
+    });
+
+    const registerUser = async (username: string, ip: string) => {
+      const res = await gatewayApp.request("/api/v1/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+        body: JSON.stringify({ username, password: "strong-password-123" }),
+      });
+      const json = (await res.json()) as { data: { accessToken: string } };
+      return json.data.accessToken;
+    };
+
+    const tokenA = await registerUser("owner_a", "198.51.100.1");
+    const tokenB = await registerUser("owner_b", "198.51.100.2");
+
+    // POST /api/v1/urls: 30 req / 60s per ownerId
+    for (let i = 0; i < 30; i += 1) {
+      const res = await gatewayApp.request("/api/v1/urls", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokenA}` },
+      });
+      expect(res.status).toBe(200);
+    }
+    const blockedCreate = await gatewayApp.request("/api/v1/urls", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(blockedCreate.status).toBe(429);
+    expect(blockedCreate.headers.get("Retry-After")).toBe("60");
+
+    // Separate user is isolated by ownerId
+    const otherUserCreate = await gatewayApp.request("/api/v1/urls", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${tokenB}` },
+    });
+    expect(otherUserCreate.status).toBe(200);
+
+    // GET /api/v1/analytics/:shortCode: 30 req / 60s per ownerId
+    for (let i = 0; i < 30; i += 1) {
+      const res = await gatewayApp.request("/api/v1/analytics/q0U", {
+        headers: { Authorization: `Bearer ${tokenA}` },
+      });
+      expect(res.status).toBe(200);
+    }
+    const blockedAnalytics = await gatewayApp.request("/api/v1/analytics/q0U", {
+      headers: { Authorization: `Bearer ${tokenA}` },
+    });
+    expect(blockedAnalytics.status).toBe(429);
+
+    // Public redirect hot path remains unthrottled
+    for (let i = 0; i < 70; i += 1) {
+      const res = await gatewayApp.request("/fast", {
+        headers: { "CF-Connecting-IP": "198.51.100.1" },
+      });
+      expect(res.status).toBe(302);
+    }
+  });
+
+  it("rate limits /api/v1/auth/refresh and /api/v1/auth/google/*", async () => {
+    const rateLimiter = createInMemoryRateLimiter(() => fixedNow);
+    const limitedApp = createAuthApp({
+      repository: repo,
+      cache,
+      rateLimiter,
+      googleOidc,
+      authSecret: secret,
+      authBaseUrl: "http://localhost:8787",
+      frontendOrigin: "http://localhost:5173",
+      googleClientId: "google-client-id",
+      googleClientSecret: "google-client-secret",
+      now: () => fixedNow,
+    });
+
+    for (let i = 0; i < 30; i += 1) {
+      const res = await limitedApp.request("/api/v1/auth/refresh", {
+        method: "POST",
+        headers: { "CF-Connecting-IP": "198.51.100.10" },
+      });
+      expect(res.status).toBe(401);
+    }
+    const blockedRefresh = await limitedApp.request("/api/v1/auth/refresh", {
+      method: "POST",
+      headers: { "CF-Connecting-IP": "198.51.100.10" },
+    });
+    expect(blockedRefresh.status).toBe(429);
+    expect(blockedRefresh.headers.get("Retry-After")).toBe("60");
+
+    for (let i = 0; i < 20; i += 1) {
+      const res = await limitedApp.request("/api/v1/auth/google/start", {
+        headers: { "CF-Connecting-IP": "198.51.100.11" },
+        redirect: "manual",
+      });
+      expect(res.status).toBe(302);
+    }
+    const blockedGoogle = await limitedApp.request("/api/v1/auth/google/start", {
+      headers: { "CF-Connecting-IP": "198.51.100.11" },
+      redirect: "manual",
+    });
+    expect(blockedGoogle.status).toBe(429);
   });
 });

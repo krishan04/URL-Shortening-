@@ -3,9 +3,12 @@ import {
   UnauthorizedError,
   createD1AuthRepository,
   createInMemoryAuthCache,
+  createInMemoryRateLimiter,
   createUpstashAuthCache,
+  createUpstashRateLimiter,
   verifyBearerToken,
   type ActorContext,
+  type RateLimiter,
 } from "@url-shortener/shared";
 import { createAuthApp } from "./app.js";
 import { createGoogleOidcClient } from "./google-oidc.js";
@@ -24,6 +27,7 @@ export interface AuthServiceEnv {
 }
 
 const localFallbackCache = createInMemoryAuthCache();
+const localFallbackRateLimiter = createInMemoryRateLimiter();
 const googleOidc = createGoogleOidcClient();
 
 export default class AuthService extends WorkerEntrypoint<AuthServiceEnv> {
@@ -36,10 +40,20 @@ export default class AuthService extends WorkerEntrypoint<AuthServiceEnv> {
       : localFallbackCache;
   }
 
+  private getRateLimiter(): RateLimiter {
+    return this.env.UPSTASH_REDIS_REST_URL && this.env.UPSTASH_REDIS_REST_TOKEN
+      ? createUpstashRateLimiter({
+          restUrl: this.env.UPSTASH_REDIS_REST_URL,
+          restToken: this.env.UPSTASH_REDIS_REST_TOKEN,
+        })
+      : localFallbackRateLimiter;
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const app = createAuthApp({
       repository: createD1AuthRepository(this.env.DB),
       cache: this.getCache(),
+      rateLimiter: this.getRateLimiter(),
       googleOidc,
       downstream: this.env.EDGE_ROUTER,
       authSecret: this.env.AUTH_SECRET ?? "",

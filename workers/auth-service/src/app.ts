@@ -24,6 +24,8 @@ import {
   type AuthSessionData,
   type D1AuthRepository,
   type PublicUser,
+  type RateLimitResult,
+  type RateLimiter,
   type UserRecord,
 } from "@url-shortener/shared";
 import type { GoogleOidcClient } from "./google-oidc.js";
@@ -31,7 +33,28 @@ import type { GoogleOidcClient } from "./google-oidc.js";
 export const ACCESS_TOKEN_TTL_SECONDS = 900; // 15 minutes
 export const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const REFRESH_COOKIE_NAME = "us_refresh";
-const MAX_AUTH_ATTEMPTS_PER_WINDOW = 15;
+
+const RATE_LIMIT_POLICIES = {
+  AUTH_WINDOW_SECONDS: 900,
+  SHORT_WINDOW_SECONDS: 60,
+  AUTH_REGISTER_LIMIT: 15,
+  AUTH_LOGIN_LIMIT: 15,
+  AUTH_REFRESH_LIMIT: 30,
+  AUTH_GOOGLE_LIMIT: 20,
+  URL_AVAILABILITY_LIMIT: 30,
+  URL_METADATA_LIMIT: 60,
+  URL_CREATE_LIMIT: 30,
+  URL_MANAGE_LIMIT: 60,
+  ANALYTICS_READ_LIMIT: 30,
+} as const;
+
+interface RateLimitPolicy {
+  scope: string;
+  key: string;
+  limit: number;
+  windowSeconds: number;
+  message: string;
+}
 
 export interface DownstreamBinding {
   fetch(request: Request): Promise<Response>;
@@ -40,6 +63,7 @@ export interface DownstreamBinding {
 export interface AuthServiceDeps {
   repository: D1AuthRepository;
   cache: AuthCache;
+  rateLimiter?: RateLimiter;
   googleOidc: GoogleOidcClient;
   downstream?: DownstreamBinding;
   authSecret: string;
@@ -130,11 +154,100 @@ async function parseJsonBody(c: Context): Promise<unknown> {
 }
 
 function getClientKey(c: Context): string {
-  return (
-    c.req.header("CF-Connecting-IP") ||
-    c.req.header("X-Forwarded-For")?.split(",")[0]?.trim() ||
-    "local"
-  );
+  const cfIp = c.req.header("CF-Connecting-IP")?.trim();
+  if (cfIp) {
+    return cfIp;
+  }
+  const forwarded = c.req.header("X-Forwarded-For")?.split(",")[0]?.trim();
+  if (forwarded) {
+    return forwarded;
+  }
+  return "local";
+}
+
+function applyRateLimitHeaders(c: Context, result: RateLimitResult): void {
+  c.header("X-RateLimit-Limit", String(result.limit));
+  c.header("X-RateLimit-Remaining", String(result.remaining));
+  c.header("X-RateLimit-Reset", String(result.resetSeconds));
+}
+
+function withRateLimitHeaders(response: Response, result: RateLimitResult | null): Response {
+  if (!result) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set("X-RateLimit-Limit", String(result.limit));
+  headers.set("X-RateLimit-Remaining", String(result.remaining));
+  headers.set("X-RateLimit-Reset", String(result.resetSeconds));
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function resolvePublicRateLimitPolicy(
+  method: string,
+  pathname: string,
+  clientIp: string
+): RateLimitPolicy | null {
+  if (method !== "GET" && method !== "HEAD") {
+    return null;
+  }
+  if (/^\/api\/v1\/urls\/[^/]+\/availability$/.test(pathname)) {
+    return {
+      scope: "url_availability",
+      key: clientIp,
+      limit: RATE_LIMIT_POLICIES.URL_AVAILABILITY_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.SHORT_WINDOW_SECONDS,
+      message: "Too many availability checks; try again shortly",
+    };
+  }
+  if (/^\/api\/v1\/urls\/[^/]+$/.test(pathname)) {
+    return {
+      scope: "url_metadata",
+      key: clientIp,
+      limit: RATE_LIMIT_POLICIES.URL_METADATA_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.SHORT_WINDOW_SECONDS,
+      message: "Too many link metadata requests; try again shortly",
+    };
+  }
+  return null;
+}
+
+function resolveAuthenticatedRateLimitPolicy(
+  method: string,
+  pathname: string,
+  ownerId: string
+): RateLimitPolicy | null {
+  if (method === "POST" && pathname === "/api/v1/urls") {
+    return {
+      scope: "url_create",
+      key: ownerId,
+      limit: RATE_LIMIT_POLICIES.URL_CREATE_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.SHORT_WINDOW_SECONDS,
+      message: "Too many short URL creation requests; try again shortly",
+    };
+  }
+  if (pathname === "/api/v1/urls" || pathname.startsWith("/api/v1/urls/")) {
+    return {
+      scope: "url_manage",
+      key: ownerId,
+      limit: RATE_LIMIT_POLICIES.URL_MANAGE_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.SHORT_WINDOW_SECONDS,
+      message: "Too many URL management requests; try again shortly",
+    };
+  }
+  if (pathname === "/api/v1/analytics" || pathname.startsWith("/api/v1/analytics/")) {
+    return {
+      scope: "analytics_read",
+      key: ownerId,
+      limit: RATE_LIMIT_POLICIES.ANALYTICS_READ_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.SHORT_WINDOW_SECONDS,
+      message: "Too many analytics requests; try again shortly",
+    };
+  }
+  return null;
 }
 
 export function createAuthApp(deps: AuthServiceDeps): Hono {
@@ -142,6 +255,21 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
   const authBaseUrl = normalizeBaseUrl(deps.authBaseUrl);
   const frontendOrigin = deps.frontendOrigin ? normalizeBaseUrl(deps.frontendOrigin) : undefined;
   const isHttps = authBaseUrl.startsWith("https://");
+  const rateLimiter: RateLimiter = deps.rateLimiter ?? {
+    async check(rule) {
+      const count = await deps.cache.incrementRateLimit(
+        rule.scope,
+        rule.key,
+        rule.windowSeconds
+      );
+      return {
+        allowed: count <= rule.limit,
+        limit: rule.limit,
+        remaining: Math.max(0, rule.limit - count),
+        resetSeconds: rule.windowSeconds,
+      };
+    },
+  };
   const app = new Hono();
 
   if (frontendOrigin) {
@@ -150,8 +278,35 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
       cors({
         origin: frontendOrigin,
         credentials: true,
+        exposeHeaders: [
+          "Retry-After",
+          "X-RateLimit-Limit",
+          "X-RateLimit-Remaining",
+          "X-RateLimit-Reset",
+        ],
       })
     );
+  }
+
+  async function enforceRateLimit(c: Context, policy: RateLimitPolicy): Promise<RateLimitResult> {
+    const result = await rateLimiter.check({
+      scope: policy.scope,
+      key: policy.key,
+      limit: policy.limit,
+      windowSeconds: policy.windowSeconds,
+    });
+
+    if (!result.allowed) {
+      throw TooManyRequestsError(policy.message, {
+        "Retry-After": String(result.resetSeconds),
+        "X-RateLimit-Limit": String(result.limit),
+        "X-RateLimit-Remaining": "0",
+        "X-RateLimit-Reset": String(result.resetSeconds),
+      });
+    }
+
+    applyRateLimitHeaders(c, result);
+    return result;
   }
 
   function ensureAuthSecret(): string {
@@ -307,10 +462,13 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
 
   app.post("/api/v1/auth/register", async (c) => {
     ensureAuthSecret();
-    const attempts = await deps.cache.incrementRateLimit("register", getClientKey(c));
-    if (attempts > MAX_AUTH_ATTEMPTS_PER_WINDOW) {
-      throw TooManyRequestsError("Too many registration attempts; try again later");
-    }
+    await enforceRateLimit(c, {
+      scope: "auth:register",
+      key: getClientKey(c),
+      limit: RATE_LIMIT_POLICIES.AUTH_REGISTER_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.AUTH_WINDOW_SECONDS,
+      message: "Too many registration attempts; try again later",
+    });
 
     const body = await parseJsonBody(c);
     const parsed = parseRegisterRequest(body);
@@ -367,10 +525,13 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
     }
 
     const rateKey = `${getClientKey(c)}:${parsed.data.identifier.toLowerCase()}`;
-    const attempts = await deps.cache.incrementRateLimit("login", rateKey);
-    if (attempts > MAX_AUTH_ATTEMPTS_PER_WINDOW) {
-      throw TooManyRequestsError("Too many login attempts; try again later");
-    }
+    await enforceRateLimit(c, {
+      scope: "auth:login",
+      key: rateKey,
+      limit: RATE_LIMIT_POLICIES.AUTH_LOGIN_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.AUTH_WINDOW_SECONDS,
+      message: "Too many login attempts; try again later",
+    });
 
     const user = await deps.repository.findUserByUsernameOrEmail(parsed.data.identifier);
     if (!user || !user.passwordHash || user.status !== "ACTIVE") {
@@ -389,6 +550,13 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
 
   app.post("/api/v1/auth/refresh", async (c) => {
     ensureAuthSecret();
+    await enforceRateLimit(c, {
+      scope: "auth:refresh",
+      key: getClientKey(c),
+      limit: RATE_LIMIT_POLICIES.AUTH_REFRESH_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.SHORT_WINDOW_SECONDS,
+      message: "Too many session refresh attempts; try again later",
+    });
     const cookies = parseCookies(c.req.header("Cookie"));
     let rawToken = cookies[REFRESH_COOKIE_NAME];
 
@@ -472,6 +640,13 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
   app.get("/api/v1/auth/google/start", async (c) => {
     ensureAuthSecret();
     const { clientId } = ensureGoogleConfigured();
+    await enforceRateLimit(c, {
+      scope: "auth:google",
+      key: getClientKey(c),
+      limit: RATE_LIMIT_POLICIES.AUTH_GOOGLE_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.SHORT_WINDOW_SECONDS,
+      message: "Too many Google sign-in attempts; try again later",
+    });
 
     const state = generateOpaqueToken(24);
     const nonce = generateOpaqueToken(24);
@@ -500,6 +675,13 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
   app.get("/api/v1/auth/google/callback", async (c) => {
     ensureAuthSecret();
     const { clientId, clientSecret } = ensureGoogleConfigured();
+    await enforceRateLimit(c, {
+      scope: "auth:google",
+      key: getClientKey(c),
+      limit: RATE_LIMIT_POLICIES.AUTH_GOOGLE_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.SHORT_WINDOW_SECONDS,
+      message: "Too many Google sign-in attempts; try again later",
+    });
 
     const oauthError = c.req.query("error");
     if (oauthError) {
@@ -564,6 +746,13 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
 
   app.post("/api/v1/auth/google/exchange", async (c) => {
     ensureAuthSecret();
+    await enforceRateLimit(c, {
+      scope: "auth:google",
+      key: getClientKey(c),
+      limit: RATE_LIMIT_POLICIES.AUTH_GOOGLE_LIMIT,
+      windowSeconds: RATE_LIMIT_POLICIES.SHORT_WINDOW_SECONDS,
+      message: "Too many Google sign-in attempts; try again later",
+    });
     const body = await parseJsonBody(c);
     const parsed = parseGoogleExchangeRequest(body);
     if (!parsed.success) {
@@ -618,8 +807,17 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
     }
 
     if (isPublicGatewayRoute(c.req.method, pathname)) {
+      const publicPolicy = resolvePublicRateLimitPolicy(
+        c.req.method,
+        pathname,
+        getClientKey(c)
+      );
+      const limitResult = publicPolicy ? await enforceRateLimit(c, publicPolicy) : null;
       const sanitizedHeaders = stripUntrustedActorHeaders(c.req.raw.headers);
-      return deps.downstream.fetch(new Request(c.req.raw, { headers: sanitizedHeaders }));
+      const downstreamRes = await deps.downstream.fetch(
+        new Request(c.req.raw, { headers: sanitizedHeaders })
+      );
+      return withRateLimitHeaders(downstreamRes, limitResult);
     }
 
     const actor = await authenticateActor(c.req.header("Authorization"));
@@ -628,16 +826,31 @@ export function createAuthApp(deps: AuthServiceDeps): Hono {
       throw ServiceUnavailableError("Internal gateway secret is not configured");
     }
 
+    const authPolicy = resolveAuthenticatedRateLimitPolicy(
+      c.req.method,
+      pathname,
+      actor.ownerId
+    );
+    const limitResult = authPolicy ? await enforceRateLimit(c, authPolicy) : null;
+
     const forwardedHeaders = buildForwardedActorHeaders(
       c.req.raw.headers,
       actor,
       gatewaySecret
     );
-    return deps.downstream.fetch(new Request(c.req.raw, { headers: forwardedHeaders }));
+    const downstreamRes = await deps.downstream.fetch(
+      new Request(c.req.raw, { headers: forwardedHeaders })
+    );
+    return withRateLimitHeaders(downstreamRes, limitResult);
   });
 
   app.onError((err, c) => {
     if (err instanceof AppError) {
+      if (err.headers) {
+        for (const [key, value] of Object.entries(err.headers)) {
+          c.header(key, value);
+        }
+      }
       return c.json(
         {
           success: false,
